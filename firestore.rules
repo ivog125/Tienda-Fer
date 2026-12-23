@@ -1,41 +1,14 @@
 rules_version = '2';
 
-// Reglas de Firestore para Tienda-Fer.
-// Publicar en: Firebase Console → Firestore Database → Rules.
-//
-// Lectura pública (el catálogo lo ve cualquiera), escritura solo para el admin.
-// `request.auth != null` solo NO alcanza: con Email/Password habilitado,
-// cualquiera puede registrarse con la apiKey pública y quedar autenticado.
-// Por eso se exige además que el UID esté en la lista de admins.
-// Reemplazar REEMPLAZAR_CON_UID_ADMIN por el "User UID" que muestra
-// Firebase Console → Authentication → Users al crear el usuario admin.
-
+// Reglas publicadas en Firebase Console → Firestore Database → Reglas.
+// Cualquiera puede ver la tienda; solo la cuenta del panel puede modificarla.
+// En la consola ya está el UID real; acá va un marcador. Se ve en Authentication → Usuarios. No alcanza con pedir que haya
+// sesión iniciada: con la apiKey pública cualquiera podría registrarse.
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    function isAdmin() {
-      return request.auth != null
-          && request.auth.uid in ['REEMPLAZAR_CON_UID_ADMIN'];
-    }
-
-    match /products/{productId} {
-      allow read: if true;
-      allow write: if isAdmin();
-    }
-
-    match /config/{configId} {
-      allow read: if true;
-      allow write: if isAdmin();
-    }
-
-    match /banners/{bannerId} {
-      allow read: if true;
-      allow write: if isAdmin();
-    }
-
-    // Todo lo demás, cerrado.
     match /{document=**} {
-      allow read, write: if false;
+      allow read: if true;
+      allow write: if request.auth != null && request.auth.uid == 'REEMPLAZAR_CON_UID_ADMIN';
     }
   }
 }

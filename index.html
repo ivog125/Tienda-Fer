@@ -281,6 +281,8 @@
 
   .toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); background: var(--dark); color: #fff; padding: .7rem 1.5rem; border-radius: 999px; font-size: .9rem; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity .3s; z-index: 999; white-space: nowrap; }
   .toast.show { opacity: 1; }
+  .toast { z-index: 400; width: max-content; max-width: calc(100vw - 32px); white-space: normal; text-align: center; }
+  .toast.mal { background: var(--danger); border-radius: 14px; }
 
   .loading-screen { position: fixed; inset: 0; background: var(--bg); display: flex; align-items: center; justify-content: center; z-index: 9999; flex-direction: column; gap: 1rem; }
   .spinner { width: 36px; height: 36px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
@@ -403,6 +405,7 @@
     <button class="admin-tab" onclick="switchAdminTab('add')">Agregar Producto</button>
     <button class="admin-tab" onclick="switchAdminTab('banner')">Banner</button>
     <button class="admin-tab" onclick="switchAdminTab('config')">Configuración</button>
+    <button class="admin-tab" onclick="switchAdminTab('trash')">Papelera <span id="trash-count"></span></button>
   </div>
 
   <div class="admin-section active" id="tab-stock">
@@ -431,7 +434,7 @@
       </div>
       <div class="form-group">
         <label>Precio ($)</label>
-        <input type="number" id="p-price" placeholder="0">
+        <input type="text" inputmode="decimal" id="p-price" placeholder="Ej: 8500 o 8.500" autocomplete="off">
       </div>
       <div class="form-group">
         <label>Stock inicial</label>
@@ -489,7 +492,7 @@
         <label>Número con código de país (sin + ni espacios)</label>
         <input type="text" id="wa-number" placeholder="Ej: 5491112345678">
       </div>
-      <button class="save-btn" onclick="saveConfig()">Guardar</button>
+      <button class="save-btn cfg-save" onclick="saveConfig()" disabled>Guardar</button>
     </div>
     <div class="wa-config">
       <h3>🏷 Nombre del negocio</h3>
@@ -497,7 +500,7 @@
         <label>Nombre que aparece en el encabezado</label>
         <input type="text" id="shop-name" placeholder="Mi Catálogo">
       </div>
-      <button class="save-btn" onclick="saveConfig()">Guardar</button>
+      <button class="save-btn cfg-save" onclick="saveConfig()" disabled>Guardar</button>
     </div>
     <div class="wa-config">
       <h3>🖼 Cloudinary (imágenes)</h3>
@@ -506,13 +509,24 @@
         <label>Cloud Name</label>
         <input type="text" id="cloudinary-name" placeholder="Ej: mi-tienda-abc123">
       </div>
-      <button class="save-btn" onclick="saveConfig()">Guardar</button>
+      <button class="save-btn cfg-save" onclick="saveConfig()" disabled>Guardar</button>
+    </div>
+    <div class="wa-config">
+      <h3>Copia de seguridad</h3>
+      <p style="font-size:.85rem;color:var(--muted);margin-bottom:.8rem">Descarga un archivo con los productos, los banners, la configuración y la papelera. Guarda los enlaces de las fotos, no las fotos.</p>
+      <button class="save-btn" id="backup-btn" style="margin-top:0" onclick="downloadBackup()">Descargar copia</button>
     </div>
     <div class="wa-config" style="border-color:var(--danger)">
       <h3 style="color:var(--danger)">⚠ Zona peligrosa</h3>
-      <p style="font-size:.85rem;color:var(--muted);margin-bottom:.8rem">Borra todos los productos de Firestore.</p>
-      <button class="danger-btn" onclick="clearAll()">Borrar todos los productos</button>
+      <p style="font-size:.85rem;color:var(--muted);margin-bottom:.8rem">Saca todos los productos de la tienda y los manda a la papelera.</p>
+      <button class="danger-btn" id="clear-btn" onclick="clearAll()">Eliminar todos los productos</button>
     </div>
+  </div>
+
+  <div class="admin-section" id="tab-trash">
+    <p style="color:var(--muted);margin-bottom:1rem">Lo que eliminás queda acá hasta que vacíes la papelera.</p>
+    <div id="admin-trash-list"></div>
+    <button class="danger-btn" id="trash-empty-btn" style="margin-top:1rem" onclick="emptyTrash()">Vaciar papelera</button>
   </div>
 </div>
 
@@ -533,7 +547,7 @@
   </div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <!-- EDIT MODAL -->
 <div class="modal-overlay" id="edit-overlay" onclick="closeEditModal()"></div>
@@ -560,7 +574,7 @@
       </div>
       <div class="form-group">
         <label>Precio ($)</label>
-        <input type="number" id="edit-price">
+        <input type="text" inputmode="decimal" id="edit-price" placeholder="Vacío: precio a consultar" autocomplete="off">
       </div>
       <div class="form-group">
         <label>Stock</label>
@@ -592,7 +606,7 @@
 <!-- FIREBASE -->
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, collection, getDocs, addDoc, updateDoc, deleteDoc, doc, onSnapshot, setDoc, getDoc, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, collection, addDoc, updateDoc, doc, onSnapshot, setDoc, getDoc, getDocsFromServer, writeBatch, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const firebaseConfig = {
@@ -620,15 +634,47 @@ async function loadConfig() {
   const snap = await getDoc(doc(db, 'config', DOC_CONFIG));
   return snap.exists() ? snap.data() : { wa: '', name: 'Mi Catálogo', cloudinary: '' };
 }
+// Error con un mensaje pensado para quien usa el panel.
+class AvisoError extends Error {}
+function mensajeError(e) {
+  if (e instanceof AvisoError) return e.message;
+  if (e?.code === 'permission-denied') return 'Tu cuenta no tiene permiso. Cerrá sesión y volvé a entrar.';
+  return 'No se pudo completar. Revisá tu conexión e intentá de nuevo.';
+}
+// Sin conexión Firestore no falla: deja la escritura esperando. Por eso se
+// revisa antes y se limita la espera.
+const ESPERA_MS = 15000;
+async function conLimite(accion) {
+  if (!navigator.onLine) throw new AvisoError('No hay internet. No se guardó nada.');
+  let t;
+  const limite = new Promise((_, no) => { t = setTimeout(() => no(new AvisoError('Internet está lento y puede que no se haya guardado. Revisá antes de repetir.')), window._esperaMs || ESPERA_MS); });
+  try { return await Promise.race([accion(), limite]); } finally { clearTimeout(t); }
+}
+// Ejecuta una acción del panel: bloquea el botón, avisa el resultado y
+// siempre deja el botón como estaba. Devuelve si salió bien.
+async function intentar(accion, { ok, btn, texto = 'Guardando...' } = {}) {
+  const antes = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = texto; }
+  try { await accion(); if (ok) showToast(ok); return true; }
+  catch (e) { console.error(e); showToast(mensajeError(e), true); return false; }
+  finally { if (btn) { btn.disabled = false; btn.textContent = antes; } }
+}
+
+const botonesConfig = activos => document.querySelectorAll('.cfg-save').forEach(b => { b.disabled = !activos; });
 async function saveConfigFn() {
+  const wa = document.getElementById('wa-number').value.replace(/\D/g, '');
+  if (wa.length < 10 || wa.length > 15) { showToast('Revisá el número de WhatsApp: tiene que llevar código de país. Ej: 5491112345678', true); return; }
   const cfg = {
-    wa:         document.getElementById('wa-number').value.trim(),
+    wa,
     name:       document.getElementById('shop-name').value.trim() || 'Mi Catálogo',
     cloudinary: document.getElementById('cloudinary-name').value.trim(),
   };
-  await setDoc(doc(db, 'config', DOC_CONFIG), cfg);
-  applyConfig(cfg);
-  showToast('✓ Configuración guardada');
+  botonesConfig(false);
+  if (await intentar(() => conLimite(() => setDoc(doc(db, 'config', DOC_CONFIG), cfg)), { ok: '✓ Configuración guardada' })) {
+    applyConfig(cfg);
+    document.getElementById('wa-number').value = wa;
+  }
+  botonesConfig(true);
 }
 function applyConfig(cfg) {
   const name = cfg.name || 'Mi Catálogo';
@@ -647,15 +693,37 @@ function applyConfig(cfg) {
 window.saveConfig = saveConfigFn;
 
 // ── CLOUDINARY UPLOAD ─────────────────────────────────────
-async function uploadToCloudinary(file) {
+async function uploadToCloudinary(file, avisoId) {
   const cloud = window._cloudinaryName;
-  if (!cloud) { showToast('Configurá el Cloud Name de Cloudinary primero'); return null; }
-  const fd = new FormData();
-  fd.append('file', file);
-  fd.append('upload_preset', 'tienda_fer');
-  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/image/upload`, { method: 'POST', body: fd });
-  const data = await res.json();
-  return data.secure_url || null;
+  if (!cloud) throw new AvisoError('Falta el Cloud Name de Cloudinary en Configuración.');
+  const aviso = document.getElementById(avisoId);
+  aviso.style.display = 'block';
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('upload_preset', 'tienda_fer');
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/image/upload`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!safeUrl(data.secure_url)) throw new Error(data.error?.message || 'Cloudinary no devolvió la imagen');
+    return data.secure_url;
+  } catch (e) {
+    console.error('Error al subir la imagen:', e);
+    throw new AvisoError('No se pudo subir la foto, así que no se guardó nada. Probá de nuevo o con otra foto.');
+  } finally { aviso.style.display = 'none'; }
+}
+
+// Precio como se escribe acá: 8500, 8.500 o 8.500,50. Vacío es "a consultar"
+// (0). Devuelve null si no se entiende.
+function parsePrecio(texto) {
+  const t = texto.replace(/[\s$]/g, '');
+  if (!t) return 0;
+  if (!/^(\d+|[1-9]\d{0,2}(\.\d{3})+)(,\d{1,2})?$/.test(t)) return null;
+  return parseFloat(t.replace(/\./g, '').replace(',', '.'));
+}
+function leerPrecio(id) {
+  const n = parsePrecio(document.getElementById(id).value);
+  if (n === null) { showToast('Revisá el precio. Escribilo así: 8500 o 8.500', true); document.getElementById(id).focus(); }
+  return n;
 }
 
 // ── PRODUCTS ──────────────────────────────────────────────
@@ -761,41 +829,26 @@ function stopBannerAutoplay() {
 async function addBannerFn() {
   const fileInput = document.getElementById('banner-img');
   if (!fileInput.files.length) { showToast('Elegí una imagen'); return; }
-  const btn = document.getElementById('banner-save-btn');
-  const progress = document.getElementById('banner-upload-progress');
-  btn.disabled = true;
-  btn.textContent = 'Guardando...';
-  progress.style.display = 'block';
-  try {
-    const url = await uploadToCloudinary(fileInput.files[0]);
-    if (!safeUrl(url)) { showToast('No se pudo subir la imagen'); return; }
+  await intentar(async () => {
+    const url = await uploadToCloudinary(fileInput.files[0], 'banner-upload-progress');
     const category = readCat('banner-cat');
     const title    = document.getElementById('banner-title').value.trim();
     const subtitle = document.getElementById('banner-subtitle').value.trim();
     const ctaText  = document.getElementById('banner-cta').value.trim() || 'Ver productos';
     const maxOrder = banners.reduce((max, banner) => Math.max(max, Number.isFinite(banner.order) ? banner.order : 0), 0);
-    await addDoc(collection(db, COL_BANNERS), { img: url, order: maxOrder + 1, category, title, subtitle, ctaText });
+    await conLimite(() => addDoc(collection(db, COL_BANNERS), { img: url, order: maxOrder + 1, category, title, subtitle, ctaText }));
     fileInput.value = '';
     fillCatSelect('banner-cat', '');
     document.getElementById('banner-title').value = '';
     document.getElementById('banner-subtitle').value = '';
     document.getElementById('banner-cta').value = 'Ver productos';
-    showToast('✓ Imagen agregada al carrusel');
-  } catch (error) {
-    console.error('Error al guardar el banner:', error);
-    showToast('No se pudo guardar la imagen');
-  } finally {
-    progress.style.display = 'none';
-    btn.disabled = false;
-    btn.textContent = 'Agregar al carrusel';
-  }
+  }, { ok: '✓ Imagen agregada al carrusel', btn: document.getElementById('banner-save-btn') });
 }
 window.addBanner = addBannerFn;
 
 async function deleteBannerFn(id) {
-  if (!confirm('¿Eliminar esta imagen del carrusel?')) return;
-  await deleteDoc(doc(db, COL_BANNERS, id));
-  showToast('Imagen eliminada');
+  if (!confirm('¿Eliminar esta imagen del carrusel? Va a la papelera.')) return;
+  await intentar(() => aPapelera(COL_BANNERS, banners.filter(b => b.id === id)), { ok: 'Imagen en la papelera' });
 }
 window.deleteBanner = deleteBannerFn;
 
@@ -804,10 +857,10 @@ async function moveBannerFn(id, dir) {
   const swapIndex = index + dir;
   if (index < 0 || swapIndex < 0 || swapIndex >= banners.length) return;
   const current = banners[index], adjacent = banners[swapIndex];
-  await Promise.all([
+  await intentar(() => conLimite(() => Promise.all([
     updateDoc(doc(db, COL_BANNERS, current.id), { order: adjacent.order }),
     updateDoc(doc(db, COL_BANNERS, adjacent.id), { order: current.order }),
-  ]);
+  ])));
 }
 window.moveBanner = moveBannerFn;
 
@@ -841,56 +894,129 @@ async function saveProductFn() {
   const cat  = readCat('p-cat');
   if (!name || !cat) { showToast('Nombre y categoría son obligatorios'); return; }
 
-  const btn = document.getElementById('save-btn');
-  btn.disabled = true; btn.textContent = 'Guardando...';
-
-  let imgUrl = '';
+  const price = leerPrecio('p-price');
+  if (price === null) return;
   const fileInput = document.getElementById('p-img');
-  if (fileInput.files.length) {
-    document.getElementById('upload-progress').style.display = 'block';
-    imgUrl = await uploadToCloudinary(fileInput.files[0]) || '';
-    document.getElementById('upload-progress').style.display = 'none';
-  }
 
-  await addDoc(collection(db, COL_PRODUCTS), {
-    name,
-    category: cat,
-    size:  document.getElementById('p-size').value.trim(),
-    price: parseFloat(document.getElementById('p-price').value) || 0,
-    stock: document.getElementById('p-stock').value,
-    desc:  document.getElementById('p-desc').value.trim(),
-    img:   imgUrl,
-  });
-
-  ['p-name','p-size','p-price','p-desc'].forEach(id => document.getElementById(id).value = '');
-  document.getElementById('p-stock').value = 'in';
-  fileInput.value = '';
-  document.getElementById('img-preview').style.display = 'none';
-  btn.disabled = false; btn.textContent = 'Guardar Producto';
-  fillCatSelect('p-cat', '');
-  showToast('✓ Producto guardado');
+  // Si algo falla, el formulario queda como estaba para reintentar.
+  await intentar(async () => {
+    const img = fileInput.files.length ? await uploadToCloudinary(fileInput.files[0], 'upload-progress') : '';
+    await conLimite(() => addDoc(collection(db, COL_PRODUCTS), {
+      name,
+      category: cat,
+      size:  document.getElementById('p-size').value.trim(),
+      price,
+      stock: document.getElementById('p-stock').value,
+      desc:  document.getElementById('p-desc').value.trim(),
+      img,
+    }));
+    ['p-name','p-size','p-price','p-desc'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('p-stock').value = 'in';
+    fileInput.value = '';
+    document.getElementById('img-preview').style.display = 'none';
+    fillCatSelect('p-cat', '');
+  }, { ok: '✓ Producto guardado', btn: document.getElementById('save-btn') });
 }
 window.saveProduct = saveProductFn;
 
 async function updateStockFn(id, val) {
-  await updateDoc(doc(db, COL_PRODUCTS, id), { stock: val });
-  showToast('Stock actualizado');
+  const bien = await intentar(() => conLimite(() => updateDoc(doc(db, COL_PRODUCTS, id), { stock: val })), { ok: 'Stock actualizado' });
+  if (!bien) renderAdminList(); // vuelve a mostrar el valor real
 }
 window.updateStock = updateStockFn;
 
 async function deleteProductFn(id) {
-  if (!confirm('¿Eliminar este producto?')) return;
-  await deleteDoc(doc(db, COL_PRODUCTS, id));
-  showToast('Producto eliminado');
+  const p = products.find(x => x.id === id);
+  if (!p || !confirm(`¿Eliminar "${p.name}"? Va a la papelera y lo podés recuperar.`)) return;
+  await intentar(() => aPapelera(COL_PRODUCTS, [p]), { ok: 'Producto en la papelera' });
 }
 window.deleteProduct = deleteProductFn;
 
 async function clearAllFn() {
-  if (!confirm('¿Borrar TODOS los productos? Esta acción no se puede deshacer.')) return;
-  for (const p of products) await deleteDoc(doc(db, COL_PRODUCTS, p.id));
-  showToast('Productos eliminados');
+  if (!products.length) { showToast('No hay productos para eliminar'); return; }
+  const palabra = prompt(`Vas a sacar los ${products.length} productos de la tienda. Van a la papelera.\n\nPara confirmar, escribí ELIMINAR:`);
+  if (palabra === null) return;
+  if (palabra.trim().toUpperCase() !== 'ELIMINAR') { showToast('No se eliminó nada'); return; }
+  await intentar(() => aPapelera(COL_PRODUCTS, products), { ok: 'Productos en la papelera', btn: document.getElementById('clear-btn'), texto: 'Eliminando...' });
 }
 window.clearAll = clearAllFn;
+
+// ── PAPELERA ──────────────────────────────────────────────
+// Eliminar mueve el documento a "papelera" en una sola operación: se copia y
+// se borra junto, o no pasa nada. Cada entrada: { tipo, datos, borrado }.
+const COL_TRASH = 'papelera';
+let papelera = [];
+let dejarPapelera = null;
+
+function escucharPapelera(activa) {
+  if (activa && !dejarPapelera) {
+    dejarPapelera = onSnapshot(collection(db, COL_TRASH), snap => {
+      papelera = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.borrado - a.borrado);
+      renderTrash();
+    }, e => console.error('Error al cargar la papelera:', e));
+  } else if (!activa && dejarPapelera) { dejarPapelera(); dejarPapelera = null; papelera = []; renderTrash(); }
+}
+
+// Firestore admite hasta 500 operaciones por tanda; cada elemento usa dos.
+async function porTandas(items, paso) {
+  for (let i = 0; i < items.length; i += 200) {
+    await conLimite(() => { const b = writeBatch(db); items.slice(i, i + 200).forEach(x => paso(b, x)); return b.commit(); });
+  }
+}
+function aPapelera(tipo, items) {
+  const borrado = Date.now();
+  return porTandas([...items], (b, { id, ...datos }) => {
+    b.set(doc(db, COL_TRASH, id), { tipo, datos, borrado });
+    b.delete(doc(db, tipo, id));
+  });
+}
+window.restoreItem = async function(id) {
+  const x = papelera.find(p => p.id === id);
+  if (!x || ![COL_PRODUCTS, COL_BANNERS].includes(x.tipo)) return;
+  await intentar(() => porTandas([x], b => {
+    b.set(doc(db, x.tipo, x.id), x.datos);
+    b.delete(doc(db, COL_TRASH, x.id));
+  }), { ok: x.tipo === COL_BANNERS ? '✓ Banner recuperado' : '✓ Producto recuperado' });
+};
+window.emptyTrash = async function() {
+  const n = papelera.length;
+  if (!n || !confirm(`¿Borrar para siempre ${n === 1 ? 'el elemento' : `los ${n} elementos`} de la papelera? Esto no se puede deshacer.`)) return;
+  await intentar(() => porTandas([...papelera], (b, x) => b.delete(doc(db, COL_TRASH, x.id))), { ok: 'Papelera vacía', btn: document.getElementById('trash-empty-btn'), texto: 'Vaciando...' });
+};
+function renderTrash() {
+  document.getElementById('trash-count').textContent = papelera.length ? `(${papelera.length})` : '';
+  document.getElementById('trash-empty-btn').style.display = papelera.length ? '' : 'none';
+  document.getElementById('admin-trash-list').innerHTML = papelera.length ? papelera.map(x => {
+    const d = x.datos || {};
+    const banner = x.tipo === COL_BANNERS;
+    return `
+    <div class="admin-product-row" data-id="${esc(x.id)}">
+      <div class="admin-thumb">${safeUrl(d.img) ? `<img src="${safeUrl(d.img)}" alt="">` : '📦'}</div>
+      <div class="admin-product-info">
+        <strong>${esc(banner ? d.title || '(banner sin título)' : d.name)}</strong>
+        <span>${esc([banner ? 'Banner' : d.category, d.size].filter(Boolean).join(' · '))} · Eliminado el ${esc(new Date(x.borrado).toLocaleDateString('es-AR'))}</span>
+      </div>
+      <button class="edit-btn" style="margin-left:auto" onclick="restoreItem(this.closest('.admin-product-row').dataset.id)">Recuperar</button>
+    </div>`; }).join('') : '<p style="color:var(--muted)">La papelera está vacía.</p>';
+}
+
+// ── COPIA DE SEGURIDAD ────────────────────────────────────
+window.downloadBackup = async function() {
+  await intentar(async () => {
+    // Se lee del servidor: así nunca se descarga una copia vacía o vieja.
+    const cols = ['config', COL_PRODUCTS, COL_BANNERS, COL_TRASH];
+    const snaps = await conLimite(() => Promise.all(cols.map(c => getDocsFromServer(collection(db, c)))));
+    const copia = { fecha: new Date().toISOString() };
+    cols.forEach((c, i) => { copia[c] = snaps[i].docs.map(d => ({ id: d.id, ...d.data() })); });
+    const url = URL.createObjectURL(new Blob([JSON.stringify(copia, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `copia-tienda-${new Date().toLocaleDateString('sv-SE')}.json`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    showToast(`✓ Copia descargada: ${copia[COL_PRODUCTS].length} productos`);
+  }, { btn: document.getElementById('backup-btn'), texto: 'Preparando...' });
+};
 
 // ── HTML ESCAPE ───────────────────────────────────────────
 // Todo dato de Firestore que se inserte vía innerHTML pasa por esc().
@@ -1074,9 +1200,8 @@ function renderAdminList() {
 
 async function deleteCategoryFn(cat) {
   const catProducts = products.filter(p => p.category === cat);
-  if (!confirm(`¿Eliminar la categoría "${cat}" y sus ${catProducts.length} productos? Esta acción no se puede deshacer.`)) return;
-  for (const p of catProducts) await deleteDoc(doc(db, COL_PRODUCTS, p.id));
-  showToast(`Categoría "${cat}" eliminada`);
+  if (!confirm(`¿Eliminar la categoría "${cat}" ${catProducts.length === 1 ? 'y su producto' : `y sus ${catProducts.length} productos`}? Todo va a la papelera y lo podés recuperar.`)) return;
+  await intentar(() => aPapelera(COL_PRODUCTS, catProducts), { ok: `Categoría "${cat}" en la papelera` });
 }
 window.deleteCategory = deleteCategoryFn;
 
@@ -1118,15 +1243,22 @@ function readCat(selectId) {
 
 // ── ADMIN TABS ────────────────────────────────────────────
 window.switchAdminTab = function(tab) {
-  document.querySelectorAll('.admin-tab').forEach((btn,i) => btn.classList.toggle('active', ['stock','add','banner','config'][i]===tab));
-  document.querySelectorAll('.admin-section').forEach((sec,i) => sec.classList.toggle('active', ['tab-stock','tab-add','tab-banner','tab-config'][i]===`tab-${tab}`));
+  document.querySelectorAll('.admin-tab').forEach((btn,i) => btn.classList.toggle('active', ['stock','add','banner','config','trash'][i]===tab));
+  document.querySelectorAll('.admin-section').forEach((sec,i) => sec.classList.toggle('active', ['tab-stock','tab-add','tab-banner','tab-config','tab-trash'][i]===`tab-${tab}`));
   if (tab==='stock') renderAdminList();
   if (tab==='banner') renderAdminBanners();
-  if (tab==='config') loadConfig().then(cfg => {
-    document.getElementById('wa-number').value = cfg.wa||'';
-    document.getElementById('shop-name').value = cfg.name||'';
-    document.getElementById('cloudinary-name').value = cfg.cloudinary||'';
-  });
+  if (tab==='trash') renderTrash();
+  // Guardar queda bloqueado hasta tener los datos: si no, se pisarían con vacíos.
+  if (tab==='config') {
+    botonesConfig(false);
+    intentar(async () => {
+      const cfg = await conLimite(loadConfig).catch(() => { throw new AvisoError('No se pudo cargar la configuración. Revisá internet y volvé a abrir esta pestaña.'); });
+      document.getElementById('wa-number').value = cfg.wa||'';
+      document.getElementById('shop-name').value = cfg.name||'';
+      document.getElementById('cloudinary-name').value = cfg.cloudinary||'';
+      botonesConfig(true);
+    });
+  }
 };
 
 // ── CART ──────────────────────────────────────────────────
@@ -1221,7 +1353,7 @@ window.openEditModal = function(id) {
   document.getElementById('edit-name').value  = p.name;
   fillCatSelect('edit-cat', p.category);
   document.getElementById('edit-size').value  = p.size || '';
-  document.getElementById('edit-price').value = p.price || '';
+  document.getElementById('edit-price').value = Number(p.price) > 0 ? Number(p.price).toLocaleString('es-AR', { maximumFractionDigits: 2 }) : '';
   document.getElementById('edit-stock').value = p.stock;
   document.getElementById('edit-desc').value  = p.desc || '';
   document.getElementById('edit-img').value   = '';
@@ -1255,31 +1387,24 @@ window.saveEdit = async function() {
   const name = document.getElementById('edit-name').value.trim();
   const cat  = readCat('edit-cat');
   if (!name || !cat) { showToast('Nombre y categoría son obligatorios'); return; }
-  const btn = document.getElementById('edit-save-btn');
-  btn.disabled = true; btn.textContent = 'Guardando...';
-
-  let imgUrl = null;
+  const price = leerPrecio('edit-price');
+  if (price === null) return;
   const fileInput = document.getElementById('edit-img');
-  if (fileInput.files.length) {
-    document.getElementById('edit-upload-progress').style.display = 'block';
-    imgUrl = await uploadToCloudinary(fileInput.files[0]);
-    document.getElementById('edit-upload-progress').style.display = 'none';
-  }
 
-  const updates = {
-    name,
-    category: cat,
-    size:     document.getElementById('edit-size').value.trim(),
-    price:    parseFloat(document.getElementById('edit-price').value) || 0,
-    stock:    document.getElementById('edit-stock').value,
-    desc:     document.getElementById('edit-desc').value.trim(),
-  };
-  if (imgUrl) updates.img = imgUrl;
-
-  await updateDoc(doc(db, COL_PRODUCTS, id), updates);
-  btn.disabled = false; btn.textContent = 'Guardar cambios';
-  closeEditModal();
-  showToast('✓ Producto actualizado');
+  const bien = await intentar(async () => {
+    const img = fileInput.files.length ? await uploadToCloudinary(fileInput.files[0], 'edit-upload-progress') : null;
+    const updates = {
+      name,
+      category: cat,
+      size:     document.getElementById('edit-size').value.trim(),
+      price,
+      stock:    document.getElementById('edit-stock').value,
+      desc:     document.getElementById('edit-desc').value.trim(),
+    };
+    if (img) updates.img = img;
+    await conLimite(() => updateDoc(doc(db, COL_PRODUCTS, id), updates));
+  }, { ok: '✓ Producto actualizado', btn: document.getElementById('edit-save-btn') });
+  if (bien) closeEditModal();
 };
 
 // ── IMAGE PREVIEW (agregar producto) ──────────────────────
@@ -1291,9 +1416,12 @@ window.previewImg = function(input) {
 };
 
 // ── TOAST ─────────────────────────────────────────────────
-function showToast(msg) {
-  const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show');
-  setTimeout(()=>t.classList.remove('show'),2200);
+let toastTimer = null;
+function showToast(msg, mal = false) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.toggle('mal', mal); t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), mal ? 6500 : 2200);
 }
 window.showToast = showToast;
 
@@ -1309,8 +1437,10 @@ window.adminLogin = async function(e) {
       document.getElementById('login-email').value.trim(),
       document.getElementById('login-pass').value);
     document.getElementById('login-pass').value = '';
-  } catch {
-    err.textContent = 'Email o contraseña incorrectos.';
+  } catch (e) {
+    err.textContent = e?.code === 'auth/network-request-failed' ? 'No hay conexión. Revisá internet e intentá de nuevo.'
+      : e?.code === 'auth/too-many-requests' ? 'Demasiados intentos. Esperá unos minutos y probá de nuevo.'
+      : 'Email o contraseña incorrectos.';
   }
   btn.disabled = false; btn.textContent = 'Ingresar';
 };
@@ -1337,7 +1467,7 @@ function route() {
 window.addEventListener('hashchange', route);
 document.getElementById('logo-link').onclick = () => { location.hash=''; };
 
-onAuthStateChanged(auth, user => { isAuthed = !!user; route(); });
+onAuthStateChanged(auth, user => { isAuthed = !!user; escucharPapelera(isAuthed); route(); });
 
 // ── BANNER CAROUSEL CONTROLS ──────────────────────────────
 document.getElementById('banner-prev').onclick = prevBannerSlide;
