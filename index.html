@@ -239,6 +239,10 @@
   .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--accent); }
   .form-group.full { grid-column: 1 / -1; }
   .form-group .cat-new { display: none; }
+  .upload-progress { display: none; font-size: .9rem; color: var(--muted); }
+  #tab-banner .form-group { margin-bottom: 1.1rem; }
+  #tab-stock .buscar input { font-size: 1rem; height: 48px; }
+  .admin-cuenta { margin-top: .7rem; color: var(--muted); font-size: .95rem; }
   .form-group .cat-new.show { display: block; }
   .save-btn { margin-top: 1.2rem; background: var(--accent); color: var(--dark); border: none; border-radius: 8px; padding: .7rem 2rem; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 600; font-size: 1rem; cursor: pointer; transition: background .18s; }
   .save-btn:hover { background: #e0a83c; }
@@ -402,6 +406,8 @@
   </div>
 
   <div class="admin-section active" id="tab-stock">
+    <label class="buscar"><span>Buscar productos en el panel</span><input type="search" id="admin-buscar" placeholder="Buscar por nombre, categoría o tamaño" autocomplete="off"></label>
+    <p class="admin-cuenta" id="admin-cuenta" role="status"></p>
     <div id="admin-product-list"></div>
   </div>
 
@@ -1023,16 +1029,29 @@ function renderHero() {
 window.renderCatalog = renderCatalog;
 
 // ── ADMIN RENDER ──────────────────────────────────────────
+// Cada palabra tiene que aparecer en el nombre, la categoría o el tamaño.
+const simple = v => norm(v).replace(/shampoo/g, 'shampo');
+const coincideAdmin = (p, q) => {
+  const texto = simple([p.name, p.category, p.size].join(' '));
+  return simple(q).split(/\s+/).every(w => texto.includes(w));
+};
+document.getElementById('admin-buscar').addEventListener('input', () => renderAdminList());
+
 function renderAdminList() {
   const el = document.getElementById('admin-product-list');
+  const cuenta = document.getElementById('admin-cuenta');
+  const q = document.getElementById('admin-buscar').value.trim();
+  cuenta.textContent = '';
   if (!products.length) { el.innerHTML = '<p style="color:var(--muted)">No hay productos. Usá la pestaña "Agregar Producto".</p>'; return; }
-  const categories = [...new Set(products.map(p => p.category))];
+  const lista = q ? products.filter(p => coincideAdmin(p, q)) : products;
+  cuenta.textContent = !q ? `${products.length} productos` : lista.length ? `${lista.length} de ${products.length} productos` : 'No hay productos que coincidan. Probá con otra palabra.';
+  const categories = [...new Set(lista.map(p => p.category))];
   el.innerHTML = categories.map(cat => {
-    const catProducts = products.filter(p => p.category === cat);
+    const catProducts = lista.filter(p => p.category === cat);
     return `
       <div class="admin-cat-header">
-        <span class="admin-cat-title">${esc(cat)} <small style="color:var(--muted);font-weight:400">(${catProducts.length} productos)</small></span>
-        <button class="danger-btn" data-cat="${esc(cat)}" onclick="deleteCategory(this.dataset.cat)">🗑 Eliminar categoría</button>
+        <span class="admin-cat-title">${esc(cat)} <small style="color:var(--muted);font-weight:400">(${catProducts.length} ${catProducts.length === 1 ? 'producto' : 'productos'})</small></span>
+        ${q ? '' : `<button class="danger-btn" data-cat="${esc(cat)}" onclick="deleteCategory(this.dataset.cat)">🗑 Eliminar categoría</button>`}
       </div>
       ${catProducts.map(p => `
         <div class="admin-product-row" data-id="${esc(p.id)}">
